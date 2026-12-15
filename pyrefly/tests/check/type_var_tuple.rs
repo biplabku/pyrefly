@@ -221,6 +221,13 @@ def suffix(f: Callable[[*Ts, int], None], t: tuple[*Ts, int]) -> None:
 
 def wrong_prefix(f: Callable[[int, *Ts], None], t: tuple[str, *Ts]) -> None:
     f(*t)  # E: Unpacked argument `tuple[str, *Ts]` is not assignable to varargs type `tuple[int, *Ts]`
+
+class Relay(Generic[*Ts]):
+    def target(self, first: str, second: object, /, *rest: *Ts) -> None: ...
+
+    def relay(self, t: tuple[str, *Ts]) -> None:
+        # `second` takes an element of `*Ts`, so the rest is no longer `*Ts`.
+        self.target(*t)  # E: Unpacked argument `tuple[object, ...]` is not assignable to parameter `*rest` with type `tuple[*Ts]` in function `Relay.target`
 "#,
 );
 
