@@ -1730,6 +1730,11 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             let mut prefix = Vec::new();
             let mut middle = Vec::new();
             let mut suffix = Vec::new();
+            let has_single_splat = unpacked_vararg_matched_args
+                .iter()
+                .filter(|(arg, _)| matches!(arg, CallArgPreEval::Star { .. }))
+                .count()
+                == 1;
             for (arg, range) in unpacked_vararg_matched_args {
                 let ty = match arg {
                     CallArgPreEval::Type(ty, _) => ty.clone(),
@@ -1759,9 +1764,10 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                         ..
                     } => {
                         // The remaining elements are still exactly `*Ts` only if every
-                        // parameter matched so far took a prefix element.
+                        // parameter matched so far took a prefix element. With several
+                        // splats, the middles are merged into one element type instead.
                         let star_middle = match type_var_tuple {
-                            Some(q) if matched_count == consumed => {
+                            Some(q) if has_single_splat && matched_count == consumed => {
                                 self.heap.mk_element_of_type_var_tuple(q)
                             }
                             _ => star_middle,
