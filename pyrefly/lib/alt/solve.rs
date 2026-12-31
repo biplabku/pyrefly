@@ -231,6 +231,8 @@ pub(crate) struct AliasExpansionBudget {
     remaining: usize,
     deepest: usize,
     recursive_indices: SmallSet<TypeAliasIndex>,
+    /// Aliases found to refer to themselves without a type constructor in between.
+    unguarded_indices: SmallSet<TypeAliasIndex>,
 }
 
 impl AliasExpansionBudget {
@@ -242,6 +244,7 @@ impl AliasExpansionBudget {
             remaining: Self::MAX_NODES,
             deepest: 0,
             recursive_indices: SmallSet::new(),
+            unguarded_indices: SmallSet::new(),
         }
     }
 
@@ -2458,6 +2461,24 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         has_direct_self_ref || contains_only_self_ref(body, &is_self_ref)
     }
 
+    /// Whether `ty` refers to the same alias as `alias` outside of any type constructor, so that
+    /// resolving the alias leads straight back to itself.
+    fn has_unguarded_alias_ref(ty: &Type, alias: &TypeAliasRef) -> bool {
+        match ty {
+            Type::UntypedAlias(data) => {
+                matches!(data.as_ref(), TypeAliasData::Ref(r)
+                    if r.index == alias.index
+                        && r.module.exact() == alias.module.exact())
+            }
+            Type::Union(union) => union
+                .members
+                .iter()
+                .any(|t| Self::has_unguarded_alias_ref(t, alias)),
+            Type::Annotated(inner, _) => Self::has_unguarded_alias_ref(inner, alias),
+            _ => false,
+        }
+    }
+
     /// `typealiastype_tparams` refers specifically to the elements of the tuple literal passed to the `TypeAliasType` constructor
     /// For all other kinds of type aliases, it should be `None`.
     ///
@@ -2525,6 +2546,22 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 ErrorKind::InvalidTypeAlias,
                 format!("Found cyclic self-reference in `{name}`"),
             );
+        }
+
+        // A reference to some other cyclic alias can remain inside a type constructor, as in
+        // `type Bad = int | Bad; type X = list[Bad]`. The error belongs to `Bad`, but the
+        // reference must not survive here, or resolving it would recurse forever.
+        if !budget.unguarded_indices.is_empty() {
+            let module = self.module().key().exact();
+            ta.as_type_mut().transform_mut(&mut |ty| {
+                if let Type::UntypedAlias(data) = ty
+                    && let TypeAliasData::Ref(r) = data.as_ref()
+                    && r.module.exact() == module
+                    && budget.unguarded_indices.contains(&r.index)
+                {
+                    *ty = Type::any_error();
+                }
+            });
         }
 
         // Step 3: Extract type parameters from the (now expanded) body.
@@ -2774,6 +2811,11 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 visiting.shift_remove(&r.index);
                 if let Some(args) = &r.args {
                     budget.substitute(&mut aliased, args, depth + 1)?;
+                }
+                if let Type::Type(body) | Type::Annotated(body, _) = &aliased
+                    && Self::has_unguarded_alias_ref(body, r)
+                {
+                    budget.unguarded_indices.insert(r.index);
                 }
                 match aliased {
                     Type::Type(inner) => {

@@ -337,6 +337,30 @@ type G = list[G] | tuple[G, ...]  # E: cyclic self-reference in `G`
     "#,
 );
 
+// A reference to some other cyclic alias inside a type constructor used to overflow the
+// stack when the container was used.
+testcase!(
+    test_nested_reference_to_cyclic_alias,
+    r#"
+type Bad = int | Bad  # E: cyclic self-reference in `Bad`
+type Y = int | Z  # E: cyclic self-reference in `Y`
+type Z = str | Y  # E: cyclic self-reference in `Z`
+type Generic[T] = T | int
+type ViaArg = Generic[ViaArg]  # E: cyclic self-reference in `ViaArg`
+
+type R1 = list[Bad]
+type R2 = dict[str, tuple[ViaArg, R1]]
+type R3 = list[Y]
+
+def f(r1: R1, r2: R2, r3: R3) -> None:
+    r1[0].nope  # E: no attribute `nope`
+    r2["a"][1][0].nope  # E: no attribute `nope`
+    r3[0].nope  # E: no attribute `nope`
+    for x in r1:
+        x + 1
+    "#,
+);
+
 testcase!(
     test_container_with_non_self_ref_not_cyclic,
     r#"
